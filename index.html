@@ -201,6 +201,7 @@ main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
 <header class="bar">
   <h1>Candid Image Review</h1>
   <span class="meta" id="syncMeta">Loading the Candid catalog…</span>
+  <button class="textbtn" id="refreshBtn" type="button" hidden title="Read the Candid feed again now (at most once every 5 minutes)">Refresh</button>
   <span class="spacer"></span>
   <span class="who" id="who"></span>
 </header>
@@ -857,31 +858,65 @@ document.addEventListener("keydown", (e) => {
 });
 
 // ---------- boot ----------
-async function loadCatalog() {
+// The server keeps a shared copy of the Candid feed (refreshed at most every 15 minutes), so
+// loading the page doesn't call Candid. When there's no copy yet and Candid is busy, the server
+// says how long to wait and we try again then.
+let catalogRetry;
+async function getCatalog(refresh) {
+  const r = await fetch(refresh ? "/api/catalog?refresh=1" : "/api/catalog", refresh ? { cache: "no-store" } : undefined);
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(body.error || r.status), { retryAfter: body.retryAfter || Number(r.headers.get("Retry-After")) || 0 });
+  return body;
+}
+function useCatalog(cat) {
+  S.images = cat.images.map((i) => ({ photographer: "", creditHow: "", ...i, _set: new Set(i.tags) }));
+  S.byId = new Map(S.images.map((i) => [i.id, i]));
+  S.tagCount = new Map();
+  for (const i of S.images) for (const t of i.tags) S.tagCount.set(t, (S.tagCount.get(t) || 0) + 1);
+  buildVariants();
+  const dlst = $("#taglist");
+  dlst.replaceChildren(...[...S.tagCount].sort((a, b) => b[1] - a[1]).map(([t, n]) => el("option", { value: t, label: `${n} images` })));
+  const roomSel = $("#room");
+  roomSel.replaceChildren(...ROOMS.map((r) => el("option", { value: r, text: `${r} (${S.tagCount.get(r) || 0})` })));
+  roomSel.value = S.room;
+  renderTagPick();
+  const credited = S.images.filter((i) => i.photographer).length;
+  $("#pglist")?.remove();
+  const pgl = el("datalist", { id: "pglist" });
+  for (const n of [...new Set(S.images.map((i) => i.photographer).filter(Boolean))].sort()) pgl.append(el("option", { value: n }));
+  document.body.append(pgl);
+  const when = new Date(cat.syncedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
+  const busy = cat.cache?.stale ? " (Candid is busy, so this is the last copy)" : "";
+  $("#syncMeta").textContent = `${S.images.length.toLocaleString()} approved images · ${credited.toLocaleString()} with a photographer · read from Candid ${when}${busy}`;
+  $("#refreshBtn").hidden = false;
+  $("#empty").hidden = true;
+  render();
+}
+async function loadCatalog(attempt = 0) {
+  clearTimeout(catalogRetry);
   try {
-    const cat = await fetch("/api/catalog").then((r) => { if (!r.ok) throw new Error(r.status); return r.json(); });
-    S.images = cat.images.map((i) => ({ photographer: "", creditHow: "", ...i, _set: new Set(i.tags) }));
-    S.byId = new Map(S.images.map((i) => [i.id, i]));
-    for (const i of S.images) for (const t of i.tags) S.tagCount.set(t, (S.tagCount.get(t) || 0) + 1);
-    buildVariants();
-    const dlst = $("#taglist");
-    for (const [t, n] of [...S.tagCount].sort((a, b) => b[1] - a[1])) dlst.append(el("option", { value: t, label: `${n} images` }));
-    const roomSel = $("#room");
-    for (const r of ROOMS) roomSel.append(el("option", { value: r, text: `${r} (${S.tagCount.get(r) || 0})` }));
-    roomSel.value = S.room;
-    renderTagPick();
-    const credited = S.images.filter((i) => i.photographer).length;
-    const pgl = el("datalist", { id: "pglist" });
-    for (const n of [...new Set(S.images.map((i) => i.photographer).filter(Boolean))].sort()) pgl.append(el("option", { value: n }));
-    document.body.append(pgl);
-    $("#syncMeta").textContent = `${S.images.length.toLocaleString()} approved images · ${credited.toLocaleString()} with a photographer · read from Candid ${new Date(cat.syncedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}`;
-    render();
-  } catch {
-    $("#syncMeta").textContent = "Couldn't load the image catalog.";
+    useCatalog(await getCatalog(false));
+  } catch (err) {
+    const wait = Math.min(Math.max(err.retryAfter || 30 * 2 ** attempt, 15), 600);
+    $("#syncMeta").textContent = `Couldn't load the image catalog. Trying again in ${wait < 120 ? wait + " seconds" : Math.round(wait / 60) + " minutes"}…`;
     const empty = $("#empty"); empty.hidden = false;
-    empty.replaceChildren(el("b", { text: "The image catalog didn't load" }), "Reload the page. If it keeps failing, the Candid feed may be down.");
+    empty.replaceChildren(el("b", { text: "The image catalog didn't load" }), "Candid is limiting how often we can read its feed. This page will try again by itself.");
+    catalogRetry = setTimeout(() => loadCatalog(attempt + 1), wait * 1000);
   }
 }
+async function refreshCatalog() {
+  const btn = $("#refreshBtn"); btn.disabled = true; btn.textContent = "Refreshing…";
+  try {
+    const cat = await getCatalog(true);
+    useCatalog(cat);
+    toast(cat.cache?.source === "candid" ? "Read the latest from Candid." : (cat.cache?.note || "This is already the latest copy."));
+  } catch (err) {
+    toast(err.message || "Couldn't refresh from Candid.");
+  } finally {
+    btn.disabled = false; btn.textContent = "Refresh";
+  }
+}
+$("#refreshBtn").addEventListener("click", refreshCatalog);
 // ---------- sign-in and shared marks ----------
 const store = {
   get: (k) => { try { return localStorage.getItem(k) || ""; } catch { return ""; } },
