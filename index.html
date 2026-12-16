@@ -103,6 +103,10 @@ label.lbl small { color: var(--muted); font-weight: 400; }
 select.sel { border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); padding: 6px 8px; }
 select.sel.wide { width: 100%; min-width: 0; }
 .textbtn { border: 0; background: none; color: var(--accent); padding: 0; font-size: 12.5px; font-weight: 600; }
+.dates { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.dates label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; font-weight: 600; }
+.dates input { border: 1px solid var(--line); background: var(--bg); border-radius: var(--radius); padding: 6px 8px; min-width: 0; width: 100%; }
+.stamp.range { color: var(--muted); font-size: 12px; }
 
 .hint { border-radius: var(--radius); background: var(--warn-soft); color: var(--warn); padding: 8px 10px; font-size: 12.5px; display: flex; flex-direction: column; gap: 4px; }
 .hint .tag { color: inherit; }
@@ -242,6 +246,17 @@ main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
       <div class="row"><button class="textbtn" id="clearAll" type="button">Clear filter</button></div>
       <datalist id="taglist"></datalist>
     </section>
+
+    <section class="box">
+      <h2>Date range</h2>
+      <div class="dates">
+        <label for="dateFrom">From<input type="date" id="dateFrom"></label>
+        <label for="dateTo">To<input type="date" id="dateTo"></label>
+      </div>
+      <div class="row" id="datePresets"></div>
+      <span class="stamp range" id="dateSpan"></span>
+      <div class="row"><button class="textbtn" id="clearDates" type="button">Clear dates</button></div>
+    </section>
   </aside>
 
   <main>
@@ -329,6 +344,7 @@ const S = {
   images: [], byId: new Map(), tagCount: new Map(), overrides: new Map(),
   must: ["living_room", "blue"], any: [], not: [],
   status: "all", q: "", sort: "date", credit: "any", tagQc: "any", tile: "320", shown: PAGE,
+  from: "", to: "", // date range on the post date, as YYYY-MM-DD in the viewer's time zone
   decisions: new Map(), tagMarks: new Map(), tagIdx: new Map(), pw: "", me: "", connected: false, canWrite: false,
   view: [], openId: null, room: "living_room",
 };
@@ -426,10 +442,40 @@ function textMatch(img) {
 }
 function statusOf(img) { return decisionFor(img.id)?.status || "unreviewed"; }
 
+// ---------- date range: the post date Candid gives each image (the one Newest/Oldest sorts by) ----------
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const dayStart = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
+const dayEnd = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d + 1).getTime() - 1; };
+// From and To in order, whichever box each was typed in.
+function dateBounds(from = S.from, to = S.to) {
+  if (from && to && from > to) [from, to] = [to, from];
+  return { lo: from ? dayStart(from) : -Infinity, hi: to ? dayEnd(to) : Infinity, on: !!(from || to) };
+}
+function inRange(img, b) { return !b.on || (img.date > 0 && img.date >= b.lo && img.date <= b.hi); }
+function datePresets() {
+  const now = new Date(), y = now.getFullYear(), ago = (n) => ymd(new Date(y, now.getMonth(), now.getDate() - n));
+  return [
+    ["Last 30 days", ago(29), ymd(now)],
+    ["Last 90 days", ago(89), ymd(now)],
+    ["This year", `${y}-01-01`, ymd(now)],
+    ["Last year", `${y - 1}-01-01`, `${y - 1}-12-31`],
+  ];
+}
+const fmtDay = (s) => fmtDate(dayStart(s));
+function rangeLabel() {
+  let { from, to } = S;
+  if (from && to && from > to) [from, to] = [to, from];
+  if (from && to) return from === to ? `posted ${fmtDay(from)}` : `posted ${fmtDay(from)} to ${fmtDay(to)}`;
+  return from ? `posted since ${fmtDay(from)}` : `posted up to ${fmtDay(to)}`;
+}
+
+let dateBase = []; // images matching every filter except the date range, for the preset counts
 function compute() {
-  const base = S.images.filter((i) => matches(i) && textMatch(i) &&
+  const b = dateBounds();
+  dateBase = S.images.filter((i) => matches(i) && textMatch(i) &&
     tagQcMatch(i) &&
     (S.credit === "any" || (S.credit === "has" ? !!pg(i).name : S.credit === "manual" ? pg(i).how === "manual" : !pg(i).name)));
+  const base = b.on ? dateBase.filter((i) => inRange(i, b)) : dateBase;
   const counts = { all: base.length, unreviewed: 0, keep: 0, remove: 0 };
   for (const i of base) counts[statusOf(i)]++;
   let view = S.status === "all" ? base : base.filter((i) => statusOf(i) === S.status);
@@ -455,15 +501,18 @@ function render() {
   renderPresets();
   indexTagMarks();
   const counts = compute();
+  renderDates();
   const tagN = tagRows().length;
   $("#tagExportBtn").textContent = tagN ? `Export tag changes (${tagN})` : "Export tag changes";
 
   const q = $("#query"); q.replaceChildren();
   if (!S.must.length && !S.any.length && !S.not.length) q.append(el("span", { text: "All approved images" }));
+  const dateOn = S.from || S.to;
   S.must.forEach((t, i) => { if (i) q.append(el("span", { class: "op", text: "and" })); q.append(el("span", { class: "chip must", text: t })); });
   if (S.any.length) { if (S.must.length) q.append(el("span", { class: "op", text: "and any of" })); else q.append(el("span", { class: "op", text: "any of" }));
     S.any.forEach((t) => q.append(el("span", { class: "chip", text: t }))); }
   if (S.not.length) { q.append(el("span", { class: "op", text: "without" })); S.not.forEach((t) => q.append(el("span", { class: "chip not", text: t }))); }
+  if (dateOn) q.append(el("span", { class: "op", text: rangeLabel() }));
 
   const sc = $("#scope"); sc.replaceChildren();
   sc.append("Keep / Remove marks are saved for the placement ", el("b", { text: scopeLabel(scopeKey()) }),
@@ -492,7 +541,8 @@ function render() {
   else if (!S.view.length) {
     empty.hidden = false;
     empty.replaceChildren(el("b", { text: counts.all ? "Nothing in this status" : "No images match this filter" }),
-      counts.all ? "Switch tabs above to see the other images." : "Remove a tag, or check the tag spelling hints in the filter panel.");
+      counts.all ? "Switch tabs above to see the other images." : (S.from || S.to) && dateBase.length
+        ? "No image in this date range matches. Widen the dates or clear them." : "Remove a tag, or check the tag spelling hints in the filter panel.");
   } else empty.hidden = true;
   if (S.openId) renderDrawer();
 }
@@ -517,6 +567,29 @@ function tile(img) {
     el("button", { class: "act remove" + (st === "remove" ? " on" : ""), type: "button", disabled: !S.canWrite, onclick: () => decide(img.id, "remove") }, "Remove")));
   return t;
 }
+
+function renderDates() {
+  const f = $("#dateFrom"), t = $("#dateTo");
+  if (document.activeElement !== f) f.value = S.from;
+  if (document.activeElement !== t) t.value = S.to;
+  const dated = S.images.filter((i) => i.date > 0);
+  if (dated.length) {
+    let lo = Infinity, hi = -Infinity;
+    for (const i of dated) { if (i.date < lo) lo = i.date; if (i.date > hi) hi = i.date; }
+    f.min = t.min = ymd(new Date(lo)); f.max = t.max = ymd(new Date(hi));
+    const undated = S.images.length - dated.length;
+    $("#dateSpan").textContent = `Images run from ${fmtDate(lo)} to ${fmtDate(hi)}.` + (undated ? ` ${undated} have no date and are left out while a range is set.` : "");
+  } else $("#dateSpan").textContent = "";
+  const box = $("#datePresets"); box.replaceChildren();
+  for (const [label, from, to] of datePresets()) {
+    const b = dateBounds(from, to);
+    const n = S.images.length ? dateBase.filter((i) => inRange(i, b)).length : "";
+    const on = S.from === from && S.to === to;
+    box.append(el("button", { class: "pbtn" + (on ? " on" : ""), type: "button", onclick: () => setDates(on ? "" : from, on ? "" : to) }, label, el("small", { text: n })));
+  }
+  $("#clearDates").hidden = !(S.from || S.to);
+}
+function setDates(from, to) { S.from = from; S.to = to; S.shown = PAGE; render(); }
 
 function renderInputs() {
   for (const kind of ["must", "any", "not"]) {
@@ -832,7 +905,11 @@ $("#tagPick").addEventListener("change", (e) => {
   const t = e.target.value; e.target.value = ""; if (!t) return;
   addTag("must", t); toast(`Added ${t} to Must have`);
 });
-$("#clearAll").addEventListener("click", () => { S.must = []; S.any = []; S.not = []; S.shown = PAGE; render(); });
+$("#clearAll").addEventListener("click", () => { S.must = []; S.any = []; S.not = []; S.from = ""; S.to = ""; S.shown = PAGE; render(); });
+$("#clearDates").addEventListener("click", () => setDates("", ""));
+// Apply a date once it's complete; "change" fires when the picker closes or a full date is typed.
+$("#dateFrom").addEventListener("change", (e) => setDates(e.target.value, S.to));
+$("#dateTo").addEventListener("change", (e) => setDates(S.from, e.target.value));
 $("#q").addEventListener("input", (e) => { S.q = e.target.value.trim(); S.shown = PAGE; render(); });
 $("#sort").addEventListener("change", (e) => { S.sort = e.target.value; render(); });
 $("#tileSize").addEventListener("change", (e) => { S.tile = e.target.value; store.set("candid.tile", S.tile); applyTileSize(); render(); });
