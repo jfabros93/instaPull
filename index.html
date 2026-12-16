@@ -576,7 +576,6 @@ function renderDates() {
   if (dated.length) {
     let lo = Infinity, hi = -Infinity;
     for (const i of dated) { if (i.date < lo) lo = i.date; if (i.date > hi) hi = i.date; }
-    f.min = t.min = ymd(new Date(lo)); f.max = t.max = ymd(new Date(hi));
     const undated = S.images.length - dated.length;
     $("#dateSpan").textContent = `Images run from ${fmtDate(lo)} to ${fmtDate(hi)}.` + (undated ? ` ${undated} have no date and are left out while a range is set.` : "");
   } else $("#dateSpan").textContent = "";
@@ -907,9 +906,21 @@ $("#tagPick").addEventListener("change", (e) => {
 });
 $("#clearAll").addEventListener("click", () => { S.must = []; S.any = []; S.not = []; S.from = ""; S.to = ""; S.shown = PAGE; render(); });
 $("#clearDates").addEventListener("click", () => setDates("", ""));
-// Apply a date once it's complete; "change" fires when the picker closes or a full date is typed.
-$("#dateFrom").addEventListener("change", (e) => setDates(e.target.value, S.to));
-$("#dateTo").addEventListener("change", (e) => setDates(S.from, e.target.value));
+// Browsers fire "change" after each digit of the year (0002, 0020, 0201, 2016), and re-drawing the
+// page mid-way resets the box. So a date only applies once its year is a full, real year (1900 or
+// later); leaving the box half typed puts back the last date that applied.
+const fullDate = (v) => !v || +v.slice(0, 4) >= 1900;
+function onDate(e, key) {
+  const v = e.target.value;
+  if (!fullDate(v) || v === S[key]) return;
+  key === "from" ? setDates(v, S.to) : setDates(S.from, v);
+}
+for (const [id, key] of [["#dateFrom", "from"], ["#dateTo", "to"]]) {
+  const box = $(id);
+  box.addEventListener("change", (e) => onDate(e, key));
+  box.addEventListener("blur", (e) => { if (!fullDate(e.target.value)) e.target.value = S[key]; else onDate(e, key); });
+  box.addEventListener("keydown", (e) => { if (e.key === "Enter") e.target.blur(); });
+}
 $("#q").addEventListener("input", (e) => { S.q = e.target.value.trim(); S.shown = PAGE; render(); });
 $("#sort").addEventListener("change", (e) => { S.sort = e.target.value; render(); });
 $("#tileSize").addEventListener("change", (e) => { S.tile = e.target.value; store.set("candid.tile", S.tile); applyTileSize(); render(); });
