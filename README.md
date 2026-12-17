@@ -11,8 +11,9 @@ for each site placement (for example `living_room + seating`), and record the ph
 - **Tag QC:** in an image's detail view, flag wrong tags to remove and add missing ones. Changes
   are saved per image and shared with the team, and can be exported as CSV. The app doesn't
   write to Candid; each change clears once Candid's feed shows it.
-- **Date range:** From and To dates on the post date Candid gives each image (the same date
-  Newest/Oldest sorts by), with Last 30 days, Last 90 days, This year and Last year shortcuts.
+- **Date range:** posted Between two dates, Before a date or After a date, on the post date Candid
+  gives each image (the same date Newest/Oldest sorts by), with Last 30 days, Last 90 days, This
+  year, Last year and Over a year old shortcuts.
   It works together with every other filter, and **Clear filter** clears it too.
 - **Photographer credit:** read from the caption (📸, Photo by, Photography:, Shot by, …),
   or entered by the team.
